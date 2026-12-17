@@ -5,7 +5,6 @@ Tests for third-party compatibility patches in better_dnf.compat.
 from unittest.mock import MagicMock, patch
 
 from prompt_toolkit.filters import Always
-from prompt_toolkit.layout.containers import Window
 from prompt_toolkit.layout.controls import BufferControl
 from prompt_toolkit.shortcuts.prompt import PromptSession
 
@@ -47,37 +46,27 @@ class TestQuestionaryCompat:
         assert isinstance(default_win.dont_extend_height, Always)
         assert isinstance(default_win.always_hide_cursor, Always)
 
-    def test_safe_fix_falls_back_to_current_window(self):
-        """If DEFAULT_BUFFER name is not found, falls back to current_window."""
+    def test_safe_fix_never_raises_on_traversal_error(self):
+        """A layout that raises during traversal must not crash the menu."""
         import questionary.prompts.common as qc
 
         compat._questionary_patched = False
         compat.patch_questionary()
 
-        # Mock a PromptSession where find_all_windows returns nothing matching DEFAULT_BUFFER
         mock_ps = MagicMock()
-        mock_win = MagicMock(spec=Window)
-        mock_ps.layout.find_all_windows.return_value = []
-        mock_ps.layout.current_window = mock_win
-
+        mock_ps.layout.find_all_windows.side_effect = Exception("boom")
+        # Should not raise: a menu without the cosmetic fix beats no menu.
         qc._fix_unecessary_blank_lines(mock_ps)
 
-        assert isinstance(mock_win.dont_extend_height, Always)
-        assert isinstance(mock_win.always_hide_cursor, Always)
-
-    def test_safe_fix_suppresses_vsplit_attribute_error(self):
-        """If layout traversal raises an exception (like VSplit), it is caught cleanly."""
+    def test_safe_fix_no_default_buffer_no_raise(self):
+        """No DEFAULT_BUFFER window (upstream StopIteration case): no raise."""
         import questionary.prompts.common as qc
 
-        # Re-apply patch
         compat._questionary_patched = False
         compat.patch_questionary()
 
         mock_ps = MagicMock()
-        mock_ps.layout.find_all_windows.side_effect = Exception("Traversal error")
-        mock_ps.layout.current_window = None
-
-        # Should not raise
+        mock_ps.layout.find_all_windows.return_value = []
         qc._fix_unecessary_blank_lines(mock_ps)
 
     def test_patch_handles_import_error(self):

@@ -303,6 +303,60 @@ class TestSelectIndividualPackages:
         assert "back" in values
 
 
+class TestPromptSafety:
+    """EOF/closed-input handling and large-list accessibility."""
+
+    def test_strategy_eof_returns_none(self):
+        with patch("better_dnf.selector.select") as mock_select:
+            mock_select.return_value.ask.side_effect = EOFError()
+            assert UpdateSelector.select_update_strategy() is None
+
+    def test_checkbox_eof_returns_none(self):
+        packages = [_make_package()]
+
+        with patch("better_dnf.selector.checkbox") as mock_checkbox:
+            mock_checkbox.return_value.ask.side_effect = EOFError()
+            assert UpdateSelector._select_individual_packages(packages) is None
+
+    def test_confirm_eof_means_no(self):
+        plan = UpdatePlan(packages=[_make_package()])
+
+        with patch("better_dnf.selector.confirm") as mock_confirm:
+            mock_confirm.return_value.ask.side_effect = EOFError()
+            assert UpdateSelector.confirm_update(plan) is False
+
+    def test_large_list_enables_search_filter(self):
+        packages = [_make_package(f"pkg{i}") for i in range(20)]
+
+        with patch("better_dnf.selector.checkbox") as mock_checkbox:
+            mock_checkbox.return_value.ask.return_value = [packages[0]]
+            UpdateSelector._select_individual_packages(packages)
+
+        kwargs = mock_checkbox.call_args.kwargs
+        assert kwargs["use_search_filter"] is True
+        assert kwargs["use_jk_keys"] is False
+
+    def test_small_list_keeps_default_keys(self):
+        packages = [_make_package()]
+
+        with patch("better_dnf.selector.checkbox") as mock_checkbox:
+            mock_checkbox.return_value.ask.return_value = [packages[0]]
+            UpdateSelector._select_individual_packages(packages)
+
+        assert "use_search_filter" not in mock_checkbox.call_args.kwargs
+
+    def test_main_menu_includes_quit(self):
+        with patch("better_dnf.selector.select") as mock_select:
+            mock_select.return_value.ask.return_value = "quit"
+            result = UpdateSelector.select_main_action()
+
+        assert result == "quit"
+        choices = mock_select.call_args.kwargs["choices"]
+        values = [c.value for c in choices if isinstance(c, questionary.Choice)]
+        assert "analyze" in values
+        assert "quit" in values
+
+
 class TestConfirmUpdate:
     """Tests for the final confirmation prompt."""
 

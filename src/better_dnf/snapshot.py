@@ -594,6 +594,24 @@ class SnapshotManager:
             return (True, cls._list_snapper_snapshots())
         return (False, cls._list_btrfs_snapshots())
 
+    @staticmethod
+    def _find_snapshot(snapshots: list[dict], snapshot_id: str) -> dict | None:
+        """Find a snapshot record by snapper number, subvolume ID, or name."""
+        sid = str(snapshot_id)
+        return next(
+            (
+                s
+                for s in snapshots
+                if str(s.get("id", "")) == sid or str(s.get("name", "")) == sid
+            ),
+            None,
+        )
+
+    @staticmethod
+    def _record_key(snap: dict) -> str:
+        """Stable identity key for a snapshot record (any backend)."""
+        return str(snap.get("id") or snap.get("name") or snap.get("path") or "")
+
     @classmethod
     def delete_snapshot(cls, snapshot_id: str) -> tuple[bool, str]:
         """
@@ -609,32 +627,93 @@ class SnapshotManager:
         Returns:
             Tuple of (success, message)
         """
-        use_snapper, snapshots = cls._load_snapshots()
-        target = next(
-            (
-                s
-                for s in snapshots
-                if str(s.get("id", "")) == str(snapshot_id)
-                or str(s.get("name", "")) == str(snapshot_id)
-            ),
-            None,
-        )
-        if target is None:
-            return (False, f"Snapshot {snapshot_id} not found")
-
-        doomed = [target]
-        if use_snapper and target.get("type") == "pre":
-            for snap in snapshots:
-                if snap.get("type") == "post" and str(
-                    snap.get("pre_num", "")
-                ).strip() == str(target.get("id", "")):
-                    doomed.append(snap)
-                    break
-
-        deleted, error = cls._delete_snapshots(doomed, use_snapper)
+        deleted, failures = cls.delete_snapshots([str(snapshot_id)])
         if deleted:
             return (True, f"Deleted snapshot {snapshot_id}")
+        _sid, error = failures[0] if failures else (snapshot_id, "unknown error")
+        if error.startswith(f"Snapshot {snapshot_id} not found"):
+            return (False, error)
         return (False, f"Failed to delete snapshot {snapshot_id}: {error}")
+
+    @classmethod
+    def delete_snapshots(
+        cls, snapshot_ids: list[str]
+    ) -> tuple[list[str], list[tuple[str, str]]]:
+        """
+        Delete many snapshots in one batch (bulk delete).
+
+        Snapper snapshots are removed with a single ``snapper delete``
+        invocation; paired 'post' snapshots of any targeted 'pre' snapshot
+        are included automatically and de-duplicated (requesting both a pre
+        and its post deletes each record once).  Btrfs subvolumes are
+        deleted one by one so one failure does not stop the rest.
+
+        Args:
+            snapshot_ids: Snapper numbers / subvolume IDs / names to delete.
+                Duplicates are ignored.
+
+        Returns:
+            Tuple of (deleted ids - the requested ids that succeeded,
+            failures - (requested id, error message) pairs)
+        """
+        # Dedupe requested ids, preserving order.
+        requested: list[str] = []
+        for sid in snapshot_ids:
+            sid = str(sid)
+            if sid and sid not in requested:
+                requested.append(sid)
+        if not requested:
+            return ([], [])
+
+        use_snapper, snapshots = cls._load_snapshots()
+
+        targets: dict[str, dict] = {}  # requested id -> record
+        doomed: list[dict] = []
+        doomed_keys: set[str] = set()
+        failures: list[tuple[str, str]] = []
+
+        def _add(record: dict) -> None:
+            key = cls._record_key(record)
+            if key not in doomed_keys:
+                doomed_keys.add(key)
+                doomed.append(record)
+
+        for sid in requested:
+            target = cls._find_snapshot(snapshots, sid)
+            if target is None:
+                failures.append((sid, f"Snapshot {sid} not found"))
+                continue
+            targets[sid] = target
+            _add(target)
+            if use_snapper and target.get("type") == "pre":
+                for snap in snapshots:
+                    if snap.get("type") == "post" and str(
+                        snap.get("pre_num", "")
+                    ).strip() == str(target.get("id", "")):
+                        _add(snap)
+                        break
+
+        deleted_records, errors = cls._delete_snapshots_detailed(doomed, use_snapper)
+        deleted_keys = {cls._record_key(r) for r in deleted_records}
+
+        deleted: list[str] = []
+        for sid in requested:
+            target = targets.get(sid)
+            if target is None:
+                continue  # already reported as not found above
+            if cls._record_key(target) in deleted_keys:
+                deleted.append(sid)
+            else:
+                failures.append(
+                    (
+                        sid,
+                        errors.get(
+                            cls._record_key(target),
+                            f"Failed to delete snapshot {sid}",
+                        ),
+                    )
+                )
+        return (deleted, failures)
 
     @classmethod
     def _delete_snapshots(
@@ -645,28 +724,45 @@ class SnapshotManager:
         Returns:
             Tuple of (number deleted, error summary - empty on full success)
         """
+        deleted, errors = cls._delete_snapshots_detailed(snapshots, use_snapper)
+        return (len(deleted), "; ".join(errors.values()))
+
+    @classmethod
+    def _delete_snapshots_detailed(
+        cls, snapshots: list[dict], use_snapper: bool
+    ) -> tuple[list[dict], dict[str, str]]:
+        """Delete snapshot records, reporting success/failure per record.
+
+        Returns:
+            Tuple of (deleted records, {record key: error message})
+        """
         if not snapshots:
-            return (0, "")
+            return ([], {})
 
         if use_snapper:
             ids = [str(s.get("id", "")) for s in snapshots if s.get("id")]
+            by_id = {str(s.get("id", "")): s for s in snapshots if s.get("id")}
             try:
                 result = run_sudo(["snapper", "delete"] + ids, timeout=120)
             except subprocess.TimeoutExpired:
-                return (0, "snapper delete timed out")
+                msg = "snapper delete timed out"
+                return ([], {cls._record_key(s): msg for s in snapshots})
             except Exception as e:  # noqa: BLE001 - surface any failure to caller
-                return (0, f"Error deleting snapshots: {e!s}")
+                msg = f"Error deleting snapshots: {e!s}"
+                return ([], {cls._record_key(s): msg for s in snapshots})
             if result.returncode == 0:
-                return (len(ids), "")
-            return (0, (result.stderr or "snapper delete failed").strip())
+                return ([by_id[i] for i in ids if i in by_id], {})
+            msg = (result.stderr or "snapper delete failed").strip()
+            return ([], {cls._record_key(s): msg for s in snapshots})
 
-        deleted = 0
-        errors: list[str] = []
+        deleted: list[dict] = []
+        errors: dict[str, str] = {}
         for snap in snapshots:
             path = str(
                 snap.get("path")
                 or f"{cls.DEFAULT_SNAPSHOT_PATH}/{snap.get('name') or snap.get('id')}"
             )
+            key = cls._record_key(snap)
             try:
                 # btrfs rejects deleting read-only snapshots, so clear the
                 # read-only flag first. Failure here is fine (already
@@ -674,16 +770,16 @@ class SnapshotManager:
                 run_sudo(["btrfs", "property", "set", path, "ro", "false"], timeout=15)
                 result = run_sudo(["btrfs", "subvolume", "delete", path], timeout=30)
             except subprocess.TimeoutExpired:
-                errors.append(f"{path}: timed out")
+                errors[key] = f"{path}: timed out"
                 continue
             except Exception as e:  # noqa: BLE001 - keep deleting the rest
-                errors.append(f"{path}: {e!s}")
+                errors[key] = f"{path}: {e!s}"
                 continue
             if result.returncode == 0:
-                deleted += 1
+                deleted.append(snap)
             else:
-                errors.append((result.stderr or f"failed to delete {path}").strip())
-        return (deleted, "; ".join(errors))
+                errors[key] = (result.stderr or f"failed to delete {path}").strip()
+        return (deleted, errors)
 
     @classmethod
     def cleanup_old_snapshots(cls, keep: int = DEFAULT_RETENTION) -> tuple[int, str]:
@@ -826,34 +922,27 @@ class SnapshotManager:
 
     @classmethod
     def _rollback_btrfs(cls, snapshot_id: str) -> tuple[bool, str]:
-        """Rollback using btrfs."""
-        try:
-            snapshot_path = f"{cls.DEFAULT_SNAPSHOT_PATH}/{snapshot_id}"
+        """Rollback using raw btrfs subvolumes (no snapper).
 
-            # This is a simplified rollback - actual btrfs rollback is more complex
-            # and typically requires booting from a live USB
-            result = run_sudo(
-                [
-                    "btrfs",
-                    "subvolume",
-                    "delete",
-                    "/",
-                    "&&",
-                    "btrfs",
-                    "subvolume",
-                    "snapshot",
-                    snapshot_path,
-                    "/",
-                ],
-                timeout=60,
-            )
-
-            if result.returncode == 0:
-                return (True, f"Successfully rolled back to snapshot {snapshot_id}")
-            else:
-                return (False, f"Rollback failed: {result.stderr}")
-        except Exception as e:  # noqa: BLE001 - surface any failure to the user
-            return (False, f"Error during rollback: {e!s}")
+        The previous implementation passed ``"&&"`` as a literal argv entry
+        to ``btrfs subvolume delete /`` -- there is no shell to interpret
+        it, so it could only ever fail, and deleting the running root
+        subvolume would be catastrophic even if it worked.  Raw btrfs
+        rollback cannot be done safely from inside the running system:
+        the snapshot must be booted (e.g. via the bootloader's Btrfs
+        submenu) and promoted from there.  Refuse with clear instructions
+        instead of running a destructive command.
+        """
+        return (
+            False,
+            (
+                "Rollback without snapper is not supported from the running "
+                "system: the snapshot cannot replace the live root subvolume "
+                "while it is in use. Boot the snapshot from your bootloader "
+                "(Btrfs/GRUB snapshots submenu) and promote it there, or "
+                f"install snapper and run: sudo snapper rollback {snapshot_id}"
+            ),
+        )
 
     @classmethod
     def display_snapshots(cls) -> None:

@@ -49,6 +49,20 @@ jobs:
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "Creating release for version: $VERSION"
 
+      - name: Verify all version strings match the tag
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          PYPROJECT_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)
+          INIT_VERSION=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/better_dnf/__init__.py | head -1)
+          SPEC_VERSION=$(sed -n 's/^Version:[[:space:]]*//p' better-dnf.spec | head -1)
+          for v in "$PYPROJECT_VERSION" "$INIT_VERSION" "$SPEC_VERSION"; do
+            if [ "$v" != "$VERSION" ]; then
+              echo "::error::Version mismatch for release $VERSION: pyproject=$PYPROJECT_VERSION __init__=$INIT_VERSION spec=$SPEC_VERSION. Bump all three to $VERSION before tagging -- a drifted spec makes the COPR Source0 tarball 404 and a drifted __init__ makes 'better-dnf version' lie."
+              exit 1
+            fi
+          done
+          echo "All version strings match $VERSION"
+
       - name: Build package
         run: |
           python -m build
@@ -57,10 +71,17 @@ jobs:
       - name: Generate changelog
         id: changelog
         run: |
-          # Extract changelog for this version
+          # Extract the CHANGELOG.md section for this version (up to the
+          # next '## [' heading, or EOF for the last section).
+          CHANGELOG=""
           if [ -f CHANGELOG.md ]; then
-            CHANGELOG=$(sed -n "/^## \[${{ steps.version.outputs.version }}\]/,/^## \[/p" CHANGELOG.md | head -n -1)
-          else
+            CHANGELOG=$(awk -v ver="${{ steps.version.outputs.version }}" '
+              $0 ~ "^## \\[" ver "\\]" { p=1; next }
+              p && /^## \[/ { exit }
+              p { print }
+            ' CHANGELOG.md)
+          fi
+          if [ -z "$CHANGELOG" ]; then
             CHANGELOG="Release ${{ steps.version.outputs.version }}"
           fi
           echo "changelog<<EOF" >> $GITHUB_OUTPUT

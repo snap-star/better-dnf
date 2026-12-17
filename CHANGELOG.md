@@ -5,6 +5,36 @@ All notable changes to Better DNF will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3] - 2026-12-18
+
+### ✨ Added
+
+- **Interactive main menu (`better-dnf` with no arguments)** - Running the binary bare used to fail with typer's "Missing command" error. It now opens a top-level menu (Analyze / List / Security / Snapshots / History / Version / Upgrade / Quit) in a terminal, and shows `--help` instead when there is no terminal. `--version`/`-V` and shell completion (`--install-completion`) are also available now.
+- **Interactive snapshot menu (`better-dnf snapshot` with no action)** - Opens a create/list/rollback/delete menu in a terminal; rollback without an ID lets you pick the snapshot from a list.
+- **Snapshot bulk delete** - `better-dnf snapshot delete 41 42 43` deletes several snapshots (one confirmation, one snapper call, pre/post pairs handled and de-duplicated), and `better-dnf snapshot delete` with no IDs opens a checkbox picker. Partial failures are reported per snapshot.
+- **Long package lists are searchable** - The checkbox selection now enables type-to-filter above 15 choices, so hundreds of packages stay reachable on small terminals instead of overflowing off-screen.
+- **Desktop launcher** - The RPM ships `better-dnf.desktop`: "Better DNF" appears in the application menu and opens the main menu in a terminal.
+
+### 🐛 Fixed
+
+- **COPR install installed nothing (`dnf install better-dnf`)** - The spec's main `better-dnf` package had no `%files` and no `Requires`, while every file (including `/usr/bin/better-dnf`) belonged to `python3-better-dnf`. Installing the documented command produced an empty package with no executable; users had to discover `python3-better-dnf` by trial and error. The main package now owns the executable/desktop entry and `Requires: python3-better-dnf = %{version}-%{release}`.
+- **Menus could crash before rendering (questionary/prompt_toolkit compat)** - The compat patch was applied inconsistently (package `__init__` only, after a revert had dropped the calls in `cli`/`selector`) and one version dropped all exception guards, so a layout without a `DEFAULT_BUFFER` window (upstream questionary 2.1.1 raises `StopIteration`) or a throwing traversal crashed prompt construction. The patch is now applied once at package import and *never* raises.
+- **Closed-input menus crashed with a raw EOFError traceback** - EOF/Ctrl+C inside any prompt (piped stdin, `/dev/null`, no TTY) is now treated as "cancel" in the selector, and the `analyze` EOF message points at the non-interactive `-s` strategies.
+- **Raw-btrfs rollback ran a bogus destructive command** - `_rollback_btrfs` passed `"&&"` as a literal argv to `btrfs subvolume delete /`. It now refuses with clear bootloader/snapper instructions and runs nothing.
+- **Version drift** - `pyproject.toml`/`__init__.py` said 1.2.1 while the spec said 1.2.2 (`better-dnf version` lied about the RPM). All three are 1.2.3 now, and the release/COPR workflows fail fast if they ever drift again (a drifted spec makes the Source0 tarball 404 in COPR).
+
+### 🤖 CI / Packaging
+
+- `ci.yml`: dropped the dead release job (gated on tags in a workflow that never triggers on tags), lint now covers `tests/` too, Python 3.13 added to the test matrix, pip caching, per-ref concurrency, build gated on lint+test.
+- `copr-build.yml`: manual runs take an explicit tag input (running from a branch used to build commit `vmaster`), empty `COPR_CONFIG` and spec/tag mismatches fail with actionable errors, builds are serialized and time-boxed.
+- `release.yml`: verifies pyproject/`__init__`/spec versions against the tag before building; changelog section extraction no longer drops the last line when a version is the final section.
+- `docs.yml`: Pages artifact upload only on pushes (PRs run the strict build check only).
+- Spec changelog weekday typos fixed (`rpmspec` bogus-date warnings); `scripts/setup-copr.sh` refreshed (fedora-43/44 chroots, `buildscm`).
+
+### 🧪 Testing
+
+- **290 unit tests** (up from 265): bulk delete (batching, pairing, de-dup, partial failure), interactive snapshot picker and snapshot menu, main menu + `--version` + non-TTY help fallback, EOF-as-cancel in every prompt, large-list search filter, compat patch never-raises cases, safe raw-btrfs rollback refusal.
+
 ## [1.2.2] - 2026-11-22
 
 - update README and command reference for version 1.2.1

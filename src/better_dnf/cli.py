@@ -6,7 +6,8 @@ Main CLI interface for Better DNF.
 # typer resolves command signatures at runtime via typing.get_type_hints(), so
 # these annotations must be eagerly evaluable on Python 3.9 - PEP 604 unions
 # (`str | None`) would raise TypeError there, hence Optional[str].
-from typing import Optional
+import sys
+from typing import List, Optional  # noqa: UP035
 
 import typer
 from rich import box
@@ -15,15 +16,11 @@ from rich.panel import Panel
 from rich.table import Table
 
 from .analyzer import UpdateAnalyzer
-from .compat import patch_questionary
 from .install import dnf_copy, rpm_package, rpm_version
 from .models import UpdateCategory, UpdateImportance
 from .selector import UpdateSelector
 from .snapshot import SnapshotManager
 from .updater import UpdateApplier
-
-# Apply third-party compatibility patches
-patch_questionary()
 
 # Create CLI app
 app = typer.Typer(
@@ -51,14 +48,180 @@ updates might cause black screens, freezes, or driver issues.
   better-dnf analyze              # Interactive update analysis
   better-dnf security             # Show security updates
   better-dnf list-updates         # List all available updates
+  better-dnf                    # Interactive main menu (no command needed)
   better-dnf snapshot list        # View system snapshots
 
 🔗 MORE INFO:
   GitHub: https://github.com/snap-star/better-dnf""",
-    add_completion=False,
+    add_completion=True,
 )
 
 console = Console()
+
+
+def _is_interactive() -> bool:
+    """True when both stdin and stdout are terminals (menus can be shown)."""
+    try:
+        return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    except Exception:  # noqa: BLE001 - odd stdio replacements must not crash the CLI
+        return False
+
+
+def _ask_confirm(message: str, default: bool = False) -> bool:
+    """Yes/no prompt where a closed input stream (EOF) means "no"."""
+    from questionary import confirm
+
+    try:
+        return bool(confirm(message, default=default).ask())
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
+def _prompt_choice(message: str, choices: list) -> Optional[str]:  # noqa: FA100
+    """Single-choice menu; EOF/Ctrl+C cancels (returns None)."""
+    from questionary import select
+
+    try:
+        result: Optional[str] = select(  # noqa: FA100
+            message, choices=choices, use_arrow_keys=True
+        ).ask()
+        return result
+    except (EOFError, KeyboardInterrupt):
+        return None
+
+
+def _prompt_multi_choice(message: str, choices: list) -> Optional[list]:  # noqa: FA100
+    """Multi-choice (checkbox) menu; EOF/Ctrl+C cancels (returns None)."""
+    from questionary import checkbox
+
+    try:
+        picked: Optional[list] = checkbox(message, choices=choices).ask()  # noqa: FA100
+        return picked
+    except (EOFError, KeyboardInterrupt):
+        return None
+
+
+def _snapshot_choice_label(snap: dict) -> str:
+    """Short 'id · date · type · description' label for snapshot pickers."""
+    parts = [f"#{snap.get('id', snap.get('name', ''))}"]
+    for key in ("type", "date", "description"):
+        value = str(snap.get(key, "")).strip()
+        if value:
+            parts.append(value)
+    return " · ".join(parts)
+
+
+def _snapshot_choices() -> list:
+    """questionary choices for every listable snapshot (skips unusable rows)."""
+    import questionary
+
+    choices = []
+    for snap in SnapshotManager.list_snapshots():
+        value = str(snap.get("id") or snap.get("name") or "")
+        if value:
+            choices.append(
+                questionary.Choice(title=_snapshot_choice_label(snap), value=value)
+            )
+    return choices
+
+
+def _pick_snapshot_id(single: bool = True) -> Optional[str]:  # noqa: FA100
+    """Pick one snapshot interactively (rollback without an ID argument)."""
+    choices = _snapshot_choices()
+    if not choices:
+        console.print("[dim]No snapshots found.[/dim]")
+        return None
+    return _prompt_choice("Which snapshot do you want to roll back to?", choices)
+
+
+def _pick_snapshot_ids() -> Optional[list]:  # noqa: FA100
+    """Pick one or more snapshots interactively (bulk delete without IDs)."""
+    choices = _snapshot_choices()
+    if not choices:
+        console.print("[dim]No snapshots found.[/dim]")
+        return None
+    picked = _prompt_multi_choice(
+        "Select snapshot(s) to delete (space toggles, a=all, enter confirms):",
+        choices,
+    )
+    if picked is None:
+        return None
+    return [str(p) for p in picked]
+
+
+def _run_main_menu() -> None:
+    """Interactive top-level menu for a bare ``better-dnf`` invocation."""
+    while True:
+        action = UpdateSelector.select_main_action()
+        if action is None or action == "quit":
+            console.print("[yellow]Operation cancelled by user.[/yellow]")
+            return
+        try:
+            if action == "analyze":
+                analyze(no_snapshot=False, strategy=None)
+            elif action == "list":
+                list_updates(category=None, importance=None)
+            elif action == "security":
+                security(apply=False)
+            elif action == "snapshot":
+                snapshot(
+                    action=None,
+                    snapshot_ids=[],
+                    snapshot_type=None,
+                    pre_number=None,
+                    description=None,
+                    yes=False,
+                )
+            elif action == "history":
+                history(limit=5)
+            elif action == "version":
+                version()
+            elif action == "upgrade":
+                upgrade()
+            else:
+                console.print(f"[red]Unknown action: {action}[/red]")
+                return
+        except typer.Exit:
+            # The command already reported why it exited; show the menu again.
+            continue
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Operation cancelled by user.[/yellow]")
+            return
+
+
+@app.callback(invoke_without_command=True)
+def main(
+    ctx: typer.Context,
+    show_version: bool = typer.Option(
+        False,
+        "--version",
+        "-V",
+        help="Show the better-dnf version and exit",
+    ),
+) -> None:
+    """Better DNF entry point: bare invocation opens the main menu."""
+    if show_version:
+        from . import __version__
+
+        console.print(f"[bold cyan]Better DNF[/bold cyan] v{__version__}")
+        raise typer.Exit()
+
+    if ctx.invoked_subcommand is not None:
+        return
+
+    if _is_interactive():
+        _run_main_menu()
+        return
+
+    # No terminal to show a menu in (pipe, script, CI): show help instead of
+    # crashing inside prompt_toolkit with an EOFError traceback.
+    try:
+        console.print(ctx.get_help())
+    except Exception:  # noqa: BLE001 - fall back to a short hint
+        console.print(
+            "Run 'better-dnf --help' for usage, or run better-dnf in an "
+            "interactive terminal to open the main menu."
+        )
 
 
 @app.command()
@@ -318,7 +481,9 @@ Example: better-dnf analyze -s security""",
     except EOFError:
         console.print(
             "[red]Error: interactive input closed (no terminal?). "
-            "Re-run this command in an interactive terminal.[/red]"
+            "Re-run this command in an interactive terminal, or skip the "
+            "menu with a strategy, e.g. 'better-dnf analyze -s security' "
+            "or 'better-dnf analyze -s all'.[/red]"
         )
         raise typer.Exit(1)
     except Exception as e:  # noqa: BLE001 - show any failure as a friendly CLI error
@@ -568,16 +733,21 @@ def security(
 
 @app.command()
 def snapshot(
-    action: str = typer.Argument(help="""Action to perform:
+    action: Optional[str] = typer.Argument(  # noqa: FA100
+        None,
+        help="""Action to perform (omit in an interactive terminal for a menu):
 
   create   - Create a new snapshot (default: pre; use 'post' after updates)
   list     - List all available snapshots
   rollback - Rollback to a specific snapshot (requires snapshot-id)
-  delete   - Delete a specific snapshot (requires snapshot-id)"""),
-    snapshot_id: Optional[str] = typer.Argument(  # noqa: FA100
+  delete   - Delete one or more snapshots (bulk delete; interactive picker
+             when no ID is given)""",
+    ),
+    snapshot_ids: List[str] = typer.Argument(  # noqa: UP006, B008
         None,
-        help="""Snapshot ID for rollback/delete, or snapshot type for 'create'
-(pre, post, single). Default type is 'pre'.""",
+        help="""Snapshot ID(s): exactly one for 'rollback', one or more for
+'delete' (e.g. 'snapshot delete 41 42 43'), or the snapshot type for
+'create' (pre, post, single). Default type is 'pre'.""",
     ),
     snapshot_type: Optional[str] = typer.Option(  # noqa: FA100
         None,
@@ -646,6 +816,9 @@ Example: better-dnf snapshot create post --pre-number 307""",
     better-dnf snapshot list                # View all available snapshots
     better-dnf snapshot rollback <id>       # Restore to specific snapshot
     better-dnf snapshot delete <id>         # Delete a specific snapshot
+    better-dnf snapshot delete <id> <id>…   # Bulk delete several snapshots
+    better-dnf snapshot delete              # Interactive bulk-delete picker
+    better-dnf snapshot                     # Interactive snapshot menu
     ─────────────────────────────────────────────────
 
     🧹 AUTOMATIC CLEANUP:
@@ -673,9 +846,35 @@ Example: better-dnf snapshot create post --pre-number 307""",
       better-dnf snapshot list                  # List all snapshots
       better-dnf snapshot rollback 307          # Rollback to snapshot #307
       better-dnf snapshot delete 307            # Delete snapshot #307
+      better-dnf snapshot delete 307 308 309    # Bulk delete several snapshots
+      better-dnf snapshot delete                # Pick snapshots to delete (interactive)
     """
     try:
+        snapshot_ids = list(snapshot_ids or [])
+        snapshot_id = snapshot_ids[0] if snapshot_ids else None
+
+        if action is None:
+            if not _is_interactive():
+                console.print(
+                    "[yellow]No snapshot action given. Available actions: "
+                    "create, list, rollback, delete "
+                    "(e.g. 'better-dnf snapshot list'). Run in an "
+                    "interactive terminal for a menu, or pass an action.[/yellow]"
+                )
+                return
+            chosen = UpdateSelector.select_snapshot_action()
+            if chosen is None or chosen == "quit":
+                console.print("[yellow]Operation cancelled by user.[/yellow]")
+                return
+            action = chosen
+
         if action == "create":
+            if len(snapshot_ids) > 1:
+                console.print(
+                    "[red]'create' takes at most one snapshot type "
+                    "(pre, post, single).[/red]"
+                )
+                return
             # Resolve the snapshot type: --type flag wins, then the
             # positional (snapshot_id), then the default 'pre'.
             if snapshot_type is not None:
@@ -718,6 +917,16 @@ Example: better-dnf snapshot create post --pre-number 307""",
             SnapshotManager.display_snapshots()
 
         elif action == "rollback":
+            if len(snapshot_ids) > 1:
+                console.print(
+                    "[red]'rollback' accepts a single snapshot ID. "
+                    "Use 'snapshot list' to pick one.[/red]"
+                )
+                return
+
+            if not snapshot_id and _is_interactive():
+                snapshot_id = _pick_snapshot_id(single=True)
+
             if not snapshot_id:
                 console.print("[red]Please provide a snapshot ID for rollback.[/red]")
                 return
@@ -729,25 +938,50 @@ Example: better-dnf snapshot create post --pre-number 307""",
                 console.print(f"[red]✗ {message}[/red]")
 
         elif action == "delete":
-            if not snapshot_id:
-                console.print("[red]Please provide a snapshot ID to delete.[/red]")
+            if not snapshot_ids and _is_interactive():
+                snapshot_ids = _pick_snapshot_ids() or []
+
+            if not snapshot_ids:
+                console.print(
+                    "[red]Please provide at least one snapshot ID to delete, "
+                    "e.g. 'better-dnf snapshot delete 41 42 43', or run in "
+                    "an interactive terminal to pick snapshots from a list.[/red]"
+                )
                 return
 
-            if not yes:
-                from questionary import confirm
-
-                if not confirm(
-                    f"Delete snapshot {snapshot_id}? This cannot be undone.",
-                    default=False,
-                ).ask():
+            if len(snapshot_ids) == 1:
+                if not yes and not _ask_confirm(
+                    f"Delete snapshot {snapshot_ids[0]}? This cannot be undone."
+                ):
                     console.print("[yellow]Delete cancelled by user.[/yellow]")
                     return
 
-            success, message = SnapshotManager.delete_snapshot(snapshot_id)
-            if success:
-                console.print(f"[green]✓ {message}[/green]")
+                success, message = SnapshotManager.delete_snapshot(snapshot_ids[0])
+                if success:
+                    console.print(f"[green]✓ {message}[/green]")
+                else:
+                    console.print(f"[red]✗ {message}[/red]")
             else:
-                console.print(f"[red]✗ {message}[/red]")
+                joined = ", ".join(snapshot_ids)
+                if not yes and not _ask_confirm(
+                    f"Delete {len(snapshot_ids)} snapshots ({joined})? "
+                    "This cannot be undone."
+                ):
+                    console.print("[yellow]Delete cancelled by user.[/yellow]")
+                    return
+
+                deleted, failures = SnapshotManager.delete_snapshots(snapshot_ids)
+                if deleted:
+                    console.print(
+                        f"[green]✓ Deleted snapshot(s): {', '.join(deleted)}[/green]"
+                    )
+                for failed_id, error in failures:
+                    if error.startswith("Snapshot "):
+                        console.print(f"[red]✗ {error}[/red]")
+                    else:
+                        console.print(
+                            f"[red]✗ Failed to delete snapshot {failed_id}: {error}[/red]"
+                        )
 
         else:
             console.print(f"[red]Unknown action: {action}[/red]")

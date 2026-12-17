@@ -92,11 +92,14 @@ cd better-dnf
 python -m build --sdist
 cd ..
 
-# Build SRPM
-rpmbuild -bs better-dnf/better-dnf.spec --define "_sourcedir $(pwd)/better-dnf/dist"
+# Build SRPM (use the helper script, which sets the rpmbuild dirs up)
+bash better-dnf/scripts/build-srpm.sh
 
-# Upload to COPR
-copr-cli build snap-star/better-dnf ~/rpmbuild/SOURCES/better-dnf-1.0.0.tar.gz
+# Upload the SRPM (not the tarball) to COPR
+copr-cli build snap-star/better-dnf rpmbuild/SRPMS/better-dnf-*.src.rpm
+
+# Or skip the local build entirely: the workflow builds from the tag
+# copr-cli buildscm snap-star/better-dnf --clone-url https://github.com/snap-star/better-dnf --commit v1.2.3
 ```
 
 ### Step 6: Users Install Your Package
@@ -271,7 +274,7 @@ PEP 517 `%pyproject_*` macros — the legacy `%py3_build`/`%py3_install` macros 
 
 ```spec
 Name:           better-dnf
-Version:        1.1.1
+Version:        1.2.3
 Release:        1%{?dist}
 Summary:        A smarter DNF update tool for Fedora
 
@@ -282,6 +285,11 @@ Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
 BuildArch:      noarch
 BuildRequires:  python3-devel
 
+# The main package owns the executable/desktop entry and pulls in the
+# library subpackage -- without this, 'dnf install better-dnf' installs
+# an empty package with no command (the pre-1.2.3 bug).
+Requires:       python3-%{name} = %{version}-%{release}
+
 %generate_buildrequires
 %pyproject_buildrequires -r
 
@@ -291,12 +299,18 @@ BuildRequires:  python3-devel
 %install
 %pyproject_install
 %pyproject_save_files better_dnf
+install -Dpm 0644 better-dnf.desktop %{buildroot}%{_datadir}/applications/%{name}.desktop
 
-%files -n python3-%{name} -f %{pyproject_files}
+%files
+%{_bindir}/%{name}
+%{_datadir}/applications/%{name}.desktop
 %license LICENSE
 %doc README.md CHANGELOG.md
-%{_bindir}/%{name}
+
+%files -n python3-%{name} -f %{pyproject_files}
 ```
+
+> ⚠️ Keep `Version` here, `version` in `pyproject.toml`, and `__version__` in `src/better_dnf/__init__.py` in sync: `Source0` points at the `v<Version>` GitHub archive, so any drift makes the COPR build 404. The release and COPR workflows now fail fast on a mismatch.
 
 ---
 

@@ -670,10 +670,121 @@ class TestSnapshotCommand:
         assert "Auto-cleanup: deleted 2 old snapshot(s)" in cli_env["text"]()
 
     def test_delete_requires_id(self, cli_env):
+        """No IDs + no terminal: guidance message (interactive picker needs a TTY)."""
         result = runner.invoke(app, ["snapshot", "delete"])
 
         assert result.exit_code == 0
-        assert "Please provide a snapshot ID to delete" in cli_env["text"]()
+        assert "at least one snapshot ID to delete" in cli_env["text"]()
+
+    def test_delete_bulk_multiple_ids_with_yes(self, cli_env):
+        with patch(
+            "better_dnf.cli.SnapshotManager.delete_snapshots",
+            return_value=(["41", "42"], []),
+        ) as delete_many:
+            result = runner.invoke(app, ["snapshot", "delete", "41", "42", "--yes"])
+
+        assert result.exit_code == 0
+        delete_many.assert_called_once_with(["41", "42"])
+        assert "Deleted snapshot(s): 41, 42" in cli_env["text"]()
+
+    def test_delete_bulk_declined_confirmation(self, cli_env):
+        with (
+            patch("better_dnf.cli.SnapshotManager.delete_snapshots") as delete_many,
+            patch("questionary.confirm") as confirm,
+        ):
+            confirm.return_value.ask.return_value = False
+            result = runner.invoke(app, ["snapshot", "delete", "41", "42"])
+
+        assert result.exit_code == 0
+        delete_many.assert_not_called()
+        assert "Delete cancelled by user" in cli_env["text"]()
+
+    def test_delete_bulk_partial_failure(self, cli_env):
+        with patch(
+            "better_dnf.cli.SnapshotManager.delete_snapshots",
+            return_value=(["41"], [("42", "Snapshot 42 not found")]),
+        ):
+            result = runner.invoke(app, ["snapshot", "delete", "41", "42", "--yes"])
+
+        assert result.exit_code == 0
+        assert "Deleted snapshot(s): 41" in cli_env["text"]()
+        assert "Snapshot 42 not found" in cli_env["text"]()
+
+    def test_delete_interactive_picker(self, cli_env):
+        """No IDs in a terminal: checkbox picker -> bulk delete."""
+        snapshots = [
+            {"id": "41", "type": "pre", "date": "2026-01-01", "description": "a"},
+            {"id": "42", "type": "post", "date": "2026-01-02", "description": "b"},
+        ]
+        with (
+            patch("better_dnf.cli._is_interactive", return_value=True),
+            patch(
+                "better_dnf.cli.SnapshotManager.list_snapshots",
+                return_value=snapshots,
+            ),
+            patch("questionary.checkbox") as checkbox,
+            patch("questionary.confirm") as confirm,
+            patch(
+                "better_dnf.cli.SnapshotManager.delete_snapshots",
+                return_value=(["41", "42"], []),
+            ) as delete_many,
+        ):
+            checkbox.return_value.ask.return_value = ["41", "42"]
+            confirm.return_value.ask.return_value = True
+            result = runner.invoke(app, ["snapshot", "delete"])
+
+        assert result.exit_code == 0
+        delete_many.assert_called_once_with(["41", "42"])
+        assert "Deleted snapshot(s): 41, 42" in cli_env["text"]()
+
+    def test_snapshot_without_action_noninteractive(self, cli_env):
+        result = runner.invoke(app, ["snapshot"])
+
+        assert result.exit_code == 0
+        assert "No snapshot action given" in cli_env["text"]()
+
+    def test_snapshot_menu_dispatches_to_list(self, cli_env):
+        """Bare 'snapshot' in a terminal opens the snapshot action menu."""
+        cli_env["selector"].select_snapshot_action.return_value = "list"
+        with (
+            patch("better_dnf.cli._is_interactive", return_value=True),
+            patch("better_dnf.cli.SnapshotManager.display_snapshots") as display,
+        ):
+            result = runner.invoke(app, ["snapshot"])
+
+        assert result.exit_code == 0
+        display.assert_called_once()
+
+    def test_rollback_interactive_pick(self, cli_env):
+        """'rollback' without an ID in a terminal picks from a list."""
+        snapshots = [
+            {"id": "42", "type": "pre", "date": "2026-01-01", "description": "a"}
+        ]
+        with (
+            patch("better_dnf.cli._is_interactive", return_value=True),
+            patch(
+                "better_dnf.cli.SnapshotManager.list_snapshots",
+                return_value=snapshots,
+            ),
+            patch("questionary.select") as select,
+            patch(
+                "better_dnf.cli.SnapshotManager.rollback_snapshot",
+                return_value=(True, "Rolled back"),
+            ) as rollback,
+        ):
+            select.return_value.ask.return_value = "42"
+            result = runner.invoke(app, ["snapshot", "rollback"])
+
+        assert result.exit_code == 0
+        rollback.assert_called_once_with("42")
+
+    def test_rollback_multiple_ids_rejected(self, cli_env):
+        with patch("better_dnf.cli.SnapshotManager.rollback_snapshot") as rollback:
+            result = runner.invoke(app, ["snapshot", "rollback", "41", "42"])
+
+        assert result.exit_code == 0
+        rollback.assert_not_called()
+        assert "single snapshot ID" in cli_env["text"]()
 
     def test_delete_with_yes_flag(self, cli_env):
         with patch(
@@ -713,6 +824,44 @@ class TestSnapshotCommand:
 
         assert result.exit_code == 0
         assert "Unknown action: bogus" in cli_env["text"]()
+
+
+class TestMainMenu:
+    """Bare ``better-dnf`` invocation: main menu, --version, help fallback."""
+
+    def test_bare_noninteractive_shows_help(self):
+        result = runner.invoke(app, [])
+
+        assert result.exit_code == 0
+        assert "Usage:" in result.output
+
+    def test_version_flag(self):
+        result = runner.invoke(app, ["--version"])
+
+        assert result.exit_code == 0
+        assert "Better DNF v" in result.output
+
+    def test_main_menu_quit(self):
+        with (
+            patch("better_dnf.cli._is_interactive", return_value=True),
+            patch("better_dnf.cli.UpdateSelector") as selector,
+        ):
+            selector.select_main_action.return_value = "quit"
+            result = runner.invoke(app, [])
+
+        assert result.exit_code == 0
+        assert "cancelled" in result.output
+
+    def test_main_menu_dispatches_then_quits(self):
+        with (
+            patch("better_dnf.cli._is_interactive", return_value=True),
+            patch("better_dnf.cli.UpdateSelector") as selector,
+        ):
+            selector.select_main_action.side_effect = ["version", "quit"]
+            result = runner.invoke(app, [])
+
+        assert result.exit_code == 0
+        assert "Better DNF v" in result.output
 
 
 class TestHistoryCommand:

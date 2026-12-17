@@ -18,6 +18,8 @@ Perfect for old hardware, machines with custom drivers (NVIDIA, Mesa), servers t
 | 🎯 **Selective updates** | Interactive selection by category or individual package |
 | 📸 **Snapshot protection** | Automatic btrfs `pre`/`post` snapshots for safe rollback |
 | 📦 **Package preview** | See exactly what will be installed before confirming |
+| 🧭 **Main menu** | Run bare `better-dnf` (or the desktop launcher) for an interactive menu — no command to memorize |
+| 🗑️ **Bulk snapshot delete** | Delete many snapshots at once by ID list, or pick them from a checkbox list |
 | 🚫 **No blind upgrades** | Updates require explicit confirmation — nothing auto-applies |
 | 🔒 **Read-only analysis** | `analyze`, `list-updates`, and `security` never modify your system |
 
@@ -31,6 +33,8 @@ Perfect for old hardware, machines with custom drivers (NVIDIA, Mesa), servers t
 sudo dnf copr enable snap-star/better-dnf
 sudo dnf install better-dnf
 ```
+
+That installs the `better-dnf` command (the `python3-better-dnf` library package is pulled in automatically) plus a **Better DNF** desktop launcher. Builds before 1.2.3 had a packaging bug where `better-dnf` alone installed an empty package — if you installed `python3-better-dnf` by hand back then, `sudo dnf upgrade better-dnf` moves you to the fixed layout.
 
 ### Option 2: From Source
 
@@ -56,6 +60,10 @@ pip install .
 ## ⚡ Quick Start
 
 ```bash
+# No arguments: interactive main menu (Analyze / List / Security /
+# Snapshots / History / Version / Upgrade)
+better-dnf
+
 # The main command — analyze, assess, choose, update
 better-dnf analyze
 

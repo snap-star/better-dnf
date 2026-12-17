@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Better DNF
+GenericName=Safer DNF Update Tool
+Comment=Analyze, categorize and selectively install Fedora updates with snapshot protection
+Exec=better-dnf
+Icon=system-software-install
+Terminal=true
+Categories=System;PackageManager;
+Keywords=fedora;dnf;updates;packages;snapshots;
+StartupNotify=false

@@ -779,15 +779,21 @@ class TestRollback:
         cmd = mock_run.call_args.args[0]
         assert "--ambit" not in cmd
 
-    def test_btrfs_rollback_failure(self):
-        with patch(
-            "better_dnf.snapshot.run_sudo",
-            return_value=_cp(1, stderr="subvolume busy"),
-        ):
+    def test_btrfs_rollback_refuses_unsafe_command(self):
+        """Raw-btrfs rollback must not run any destructive command.
+
+        The old implementation passed "&&" as a literal argv entry to
+        'btrfs subvolume delete /' (no shell interprets it) -- it could
+        only fail.  It now refuses with bootloader instructions and runs
+        no sudo command at all.
+        """
+        with patch("better_dnf.snapshot.run_sudo") as sudo:
             ok, msg = SnapshotManager._rollback_btrfs("7")
 
         assert ok is False
-        assert "subvolume busy" in msg
+        assert "not supported" in msg
+        assert "snapper rollback 7" in msg
+        sudo.assert_not_called()
 
 
 class TestDisplaySnapshots:
@@ -944,6 +950,106 @@ class TestDeleteSnapshot:
             "delete",
             "/.snapshots/better-dnf-20260101-120000",
         ]
+
+
+class TestDeleteSnapshotsBulk:
+    """Tests for bulk deletion (delete_snapshots)."""
+
+    def test_multiple_ids_single_snapper_call(self):
+        with (
+            patch.object(SnapshotManager, "is_snapper_installed", return_value=True),
+            patch.object(
+                SnapshotManager,
+                "_list_snapper_snapshots",
+                return_value=[
+                    {"id": "41", "type": "single", "description": "a"},
+                    {"id": "42", "type": "single", "description": "b"},
+                ],
+            ),
+            patch("better_dnf.snapshot.run_sudo", return_value=_cp(0)) as sudo,
+        ):
+            deleted, failures = SnapshotManager.delete_snapshots(["41", "42"])
+
+        assert deleted == ["41", "42"]
+        assert failures == []
+        assert sudo.call_count == 1
+        assert sudo.call_args.args[0] == ["snapper", "delete", "41", "42"]
+
+    def test_pre_post_pair_and_both_requested_not_duplicated(self):
+        with (
+            patch.object(SnapshotManager, "is_snapper_installed", return_value=True),
+            patch.object(
+                SnapshotManager,
+                "_list_snapper_snapshots",
+                return_value=[
+                    {"id": "41", "type": "pre", "pre_num": "", "description": "a"},
+                    {"id": "43", "type": "post", "pre_num": "41", "description": "b"},
+                    {"id": "44", "type": "single", "pre_num": "", "description": "c"},
+                ],
+            ),
+            patch("better_dnf.snapshot.run_sudo", return_value=_cp(0)) as sudo,
+        ):
+            deleted, failures = SnapshotManager.delete_snapshots(["41", "43", "44"])
+
+        assert deleted == ["41", "43", "44"]
+        assert failures == []
+        # 43 is both requested and the paired post of 41: deleted once.
+        assert sudo.call_args.args[0] == ["snapper", "delete", "41", "43", "44"]
+
+    def test_not_found_reported_others_still_deleted(self):
+        with (
+            patch.object(SnapshotManager, "is_snapper_installed", return_value=True),
+            patch.object(
+                SnapshotManager,
+                "_list_snapper_snapshots",
+                return_value=[{"id": "41", "type": "single", "description": "a"}],
+            ),
+            patch("better_dnf.snapshot.run_sudo", return_value=_cp(0)) as sudo,
+        ):
+            deleted, failures = SnapshotManager.delete_snapshots(["41", "99"])
+
+        assert deleted == ["41"]
+        assert failures == [("99", "Snapshot 99 not found")]
+        assert sudo.call_args.args[0] == ["snapper", "delete", "41"]
+
+    def test_duplicate_ids_ignored(self):
+        with (
+            patch.object(SnapshotManager, "is_snapper_installed", return_value=True),
+            patch.object(
+                SnapshotManager,
+                "_list_snapper_snapshots",
+                return_value=[{"id": "41", "type": "single", "description": "a"}],
+            ),
+            patch("better_dnf.snapshot.run_sudo", return_value=_cp(0)) as sudo,
+        ):
+            deleted, failures = SnapshotManager.delete_snapshots(["41", "41"])
+
+        assert deleted == ["41"]
+        assert failures == []
+        assert sudo.call_args.args[0] == ["snapper", "delete", "41"]
+
+    def test_btrfs_bulk_partial_failure(self):
+        records = [
+            {"id": "260", "name": "a", "path": "/.snapshots/a"},
+            {"id": "261", "name": "b", "path": "/.snapshots/b"},
+        ]
+
+        def fake_run(args, **kwargs):
+            if args[:3] == ["btrfs", "subvolume", "delete"] and args[-1].endswith("/b"):
+                return _cp(1, stderr="subvolume busy")
+            return _cp(0)
+
+        with (
+            patch.object(SnapshotManager, "is_snapper_installed", return_value=False),
+            patch.object(
+                SnapshotManager, "_list_btrfs_snapshots", return_value=records
+            ),
+            patch("better_dnf.snapshot.run_sudo", side_effect=fake_run),
+        ):
+            deleted, failures = SnapshotManager.delete_snapshots(["260", "261"])
+
+        assert deleted == ["260"]
+        assert failures == [("261", "subvolume busy")]
 
 
 class TestCleanupOldSnapshots:

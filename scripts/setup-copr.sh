@@ -55,8 +55,8 @@ else
     echo -e "${YELLOW}⚠️  Project '$PROJECT_NAME' not found. Creating...${NC}"
     
     copr-cli create "$PROJECT_NAME" \
-        --chroot fedora-41-x86_64 \
-        --chroot fedora-42-x86_64 \
+        --chroot fedora-43-x86_64 \
+        --chroot fedora-44-x86_64 \
         --chroot fedora-rawhide-x86_64 \
         --description "A smarter DNF update tool for Fedora" \
         --instructions "https://github.com/snap-star/better-dnf"
@@ -104,11 +104,12 @@ case $BUILD_METHOD in
     3)
         echo ""
         echo "🔨 Building from GitHub tag..."
-        read -p "Enter tag (e.g., v1.0.0): " TAG
-        copr-cli build "$COPR_USER/$PROJECT_NAME" \
-            scm \
+        read -p "Enter tag (e.g., v1.2.3): " TAG
+        # copr-cli 2.5: 'buildscm' + --commit (the old 'build ... scm
+        # --committish' form was removed).
+        copr-cli buildscm "$COPR_USER/$PROJECT_NAME" \
             --clone-url "https://github.com/snap-star/better-dnf" \
-            --committish "$TAG"
+            --commit "$TAG"
         ;;
     *)
         echo -e "${RED}❌ Invalid option${NC}"

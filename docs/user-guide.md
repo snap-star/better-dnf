@@ -42,6 +42,17 @@ The risk assessment panel combines these into an overall level (low / medium / h
 
 ---
 
+## 🧭 Main Menu (no arguments)
+
+```bash
+better-dnf            # interactive main menu in a terminal
+better-dnf snapshot   # interactive snapshot menu
+```
+
+Bare `better-dnf` opens a menu with every command (Analyze, List, Security, Snapshots, History, Version, Upgrade) and loops back after each action until you Quit. The COPR package also installs a **Better DNF** desktop launcher that opens the same menu in a terminal. Without a terminal (scripts, pipes, CI), bare `better-dnf` prints the help text instead, and any prompt whose input closes is treated as "cancel" — you will never see a raw `EOFError` traceback from a menu again.
+
+---
+
 ## 🔍 The `analyze` Workflow
 
 ```bash
@@ -136,7 +147,7 @@ Choosing **Custom Selection** opens a category browser:
   ❌ Cancel
 ```
 
-Inside a category you get a checkbox list. **Critical/High** packages are pre-selected. Use `space` to toggle, `a` to toggle all selections, `i` to invert, `Enter` to confirm — and `⬅️ Back` to return to the strategy menu without committing.
+Inside a category you get a checkbox list. **Critical/High** packages are pre-selected. Use `space` to toggle, `a` to toggle all selections, `i` to invert, `Enter` to confirm — and `⬅️ Back` to return to the strategy menu without committing. With more than 15 choices the list becomes searchable: just **type part of a package name** and only matches stay visible, so a 300-package "update all" list remains usable on a small terminal.
 
 > 💡 **Custom selection** is the recommended way to update the kernel or drivers on old hardware: pick the exact packages you trust, skip the rest.
 
@@ -186,7 +197,21 @@ better-dnf snapshot list
 
 # Roll back
 better-dnf snapshot rollback <snapshot-id>
+
+# Delete one snapshot
+better-dnf snapshot delete <snapshot-id>
+
+# Bulk delete several snapshots (one confirmation, one snapper call)
+better-dnf snapshot delete 290 291 292
+
+# Interactive bulk delete: pick snapshots from a checkbox list
+better-dnf snapshot delete
+
+# Interactive snapshot menu (create / list / rollback / delete)
+better-dnf snapshot
 ```
+
+Bulk delete removes `pre`/`post` pairs together (snapper requires it), de-duplicates IDs given twice, and reports every failure by ID instead of stopping at the first problem. Automatic retention (latest 30 better-dnf snapshots) still only touches snapshots better-dnf created — timeline and hand-made snapshots are yours to delete with `delete`.
 
 ### How pairing is verified
 
@@ -263,6 +288,14 @@ This error is **fixed** in current versions. It was caused by the update child b
 ```bash
 pip install --upgrade better-dnf    # or: sudo dnf update better-dnf
 ```
+
+### `sudo dnf install better-dnf` installed nothing (COPR, before 1.2.3)
+
+Older COPR builds put every file in `python3-better-dnf` and left the `better-dnf` package empty, so the documented install produced no command. Fixed in 1.2.3: `better-dnf` owns the executable and `Requires: python3-better-dnf`. Upgrade with `sudo dnf upgrade better-dnf`, or install `python3-better-dnf` directly on old builds.
+
+### Menu does not appear / "Missing command"
+
+Run `better-dnf` bare — that opens the main menu in a terminal (older builds errored with "Missing command"). If there is no terminal attached (pipe, script, desktop launcher without a TTY), bare `better-dnf` prints help and prompts act as cancelled instead of crashing; use a non-interactive strategy such as `better-dnf analyze -s security` in scripts.
 
 ### "Illegal snapshot" when creating a post snapshot
 

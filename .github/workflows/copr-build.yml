@@ -10,6 +10,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build (e.g. v1.2.3). Leave empty to use the ref you ran this from -- that only works from a tag ref.'
+        required: false
+        type: string
 
 # NOTE: the primary trigger is the tag push. Releases created by release.yml
 # use the repository's GITHUB_TOKEN, and GitHub deliberately does not create
@@ -23,9 +28,16 @@ env:
   COPR_OWNER: snap-star
   COPR_PROJECT: better-dnf
 
+# Serialize COPR submissions (a tag push and a manual release can race to
+# build the same version twice); never cancel a build already submitted.
+concurrency:
+  group: copr-build
+  cancel-in-progress: false
+
 jobs:
   copr-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -44,18 +56,48 @@ jobs:
           # with ModuleNotFoundError.
           pip install copr-cli rich
 
+      - name: Check COPR_CONFIG secret is set
+        env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+        run: |
+          if [ -z "$COPR_CONFIG" ]; then
+            echo "::error::COPR_CONFIG secret is empty or missing. Add it under Settings > Secrets and variables > Actions with the contents of your ~/.config/copr file (see PUBLISHING.md). Without it copr-cli cannot authenticate and every build fails."
+            exit 1
+          fi
+
       - name: Configure COPR CLI
         run: |
           mkdir -p ~/.config
-          echo "${{ secrets.COPR_CONFIG }}" > ~/.config/copr
+          printf '%s\n' "${{ secrets.COPR_CONFIG }}" > ~/.config/copr
           chmod 600 ~/.config/copr
 
-      - name: Extract version from release tag
+      - name: Extract and validate release tag
         id: version
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*)
+              ;;
+            *)
+              echo "::error::Expected a release tag like v1.2.3, got '$TAG'. For manual runs from a branch, pass the tag input explicitly (building commit 'v$TAG' would fail in COPR)."
+              exit 1
+              ;;
+          esac
+          VERSION="${TAG#v}"
+          # The spec's Source0 is the GitHub archive of v<spec-version>; if
+          # the tag and the spec disagree, that tarball does not exist and
+          # the COPR build dies with a 404. Fail fast here instead.
+          SPEC_VERSION=$(sed -n 's/^Version:[[:space:]]*//p' better-dnf.spec | head -1)
+          if [ "$SPEC_VERSION" != "$VERSION" ]; then
+            echo "::error::better-dnf.spec Version ($SPEC_VERSION) does not match tag $TAG. Bump Version in better-dnf.spec (and pyproject.toml / __init__.py) to $VERSION before tagging."
+            exit 1
+          fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Building version: $VERSION"
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "Building version: $VERSION (tag $TAG)"
 
       - name: Trigger COPR build
         run: |
@@ -66,9 +108,11 @@ jobs:
           # and auto-detects better-dnf.spec at the repo root.
           # copr-cli 2.5 uses the `buildscm` subcommand (the old
           # `build <project> scm` form was removed).
+          # No --nowait: submit and wait so a red COPR build turns this
+          # workflow red too (instead of a green check users can't install from).
           copr-cli buildscm ${{ env.COPR_OWNER }}/${{ env.COPR_PROJECT }} \
             --clone-url https://github.com/${{ env.COPR_OWNER }}/better-dnf \
-            --commit v${{ steps.version.outputs.version }}
+            --commit ${{ steps.version.outputs.tag }}
           
           echo ""
           echo "✅ Build triggered successfully!"

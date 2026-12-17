@@ -1,5 +1,5 @@
 Name:           better-dnf
-Version:        1.2.2
+Version:        1.2.3
 Release:        1%{?dist}
 Summary:        A smarter DNF update tool for Fedora
 
@@ -9,6 +9,13 @@ Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
 
 BuildArch:      noarch
 BuildRequires:  python3-devel
+
+# The main package owns the executable and desktop entry; the Python
+# library lives in the python3- subpackage.  This Requires is essential:
+# without it 'dnf install better-dnf' installs an (almost) empty package
+# and no better-dnf command appears on the system -- users had to know to
+# install python3-better-dnf by hand.
+Requires:       python3-%{name} = %{version}-%{release}
 
 # Dynamic BuildRequires: installs the build backend (hatchling), the PEP 517
 # frontend (pip/wheel) and -r the runtime dependencies (typer, rich, questionary,
@@ -46,16 +53,29 @@ Summary:        %{summary}
 %install
 %pyproject_install
 %pyproject_save_files better_dnf
+install -Dpm 0644 better-dnf.desktop %{buildroot}%{_datadir}/applications/%{name}.desktop
 
 %check
 %pyproject_check_import better_dnf
 
-%files -n python3-%{name} -f %{pyproject_files}
+%files
+%{_bindir}/%{name}
+%{_datadir}/applications/%{name}.desktop
 %license LICENSE
 %doc README.md CHANGELOG.md
-%{_bindir}/%{name}
+
+%files -n python3-%{name} -f %{pyproject_files}
 
 %changelog
+* Fri Dec 18 2026 snap-star <rendiyuspramana@gmail.com> - 1.2.3-1
+- Fix COPR install: main better-dnf package now Requires python3-better-dnf
+  and owns the executable/desktop entry (previously 'dnf install better-dnf'
+  installed an empty package with no command)
+- Add interactive main menu for bare 'better-dnf' and snapshot bulk delete
+- Harden questionary compat patch so menu construction can never crash
+- Ship a desktop launcher (Better DNF in the application menu)
+- Keep pyproject/__init__/spec versions in sync (1.2.3)
+
 * Sun Nov 22 2026 snap-star <rendiyuspramana@gmail.com> - 1.2.2-1
 - update README and command reference for version 1.2.1
 - enhance CLI error handling for EOFError
@@ -69,10 +89,10 @@ Summary:        %{summary}
 - Add 'snapshot delete' action to remove a snapshot (pre/post pairs together)
 - Automatically keep only the latest 30 better-dnf snapshots
 
-* Tue Aug 12 2026 snap-star <rendiyuspramana@gmail.com> - 1.1.3-1
+* Wed Aug 12 2026 snap-star <rendiyuspramana@gmail.com> - 1.1.3-1
 - Add 'better-dnf upgrade' command to self-update from COPR
 
-* Tue Aug 12 2026 snap-star <rendiyuspramana@gmail.com> - 1.1.2-1
+* Wed Aug 12 2026 snap-star <rendiyuspramana@gmail.com> - 1.1.2-1
 - Fix snapper rollback: pass --ambit when default subvolume is detected
 - Add _get_default_subvolume_id() to detect btrfs subvolume ID for rollback
 

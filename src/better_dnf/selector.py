@@ -6,11 +6,6 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from .compat import patch_questionary
-
-# Apply third-party compatibility patches before prompt usage
-patch_questionary()
-
 import questionary
 from questionary import checkbox, confirm, select
 from rich import box
@@ -26,6 +21,25 @@ from .models import (
 )
 
 console = Console()
+
+# Lists longer than this get a type-to-filter search box: rendering every
+# choice on a small terminal pushes entries off-screen (or garbles them),
+# which made long package lists effectively inaccessible by keyboard.
+LARGE_LIST_THRESHOLD = 15
+
+
+def _safe_ask(question):
+    """Ask a questionary prompt, treating a closed input stream as cancel.
+
+    questionary/prompt_toolkit raise ``EOFError`` when stdin is not a
+    terminal (piped input, ``/dev/null``, a desktop launcher without a TTY)
+    and ``KeyboardInterrupt`` on Ctrl+C.  Both mean "no answer", so normalize
+    them to ``None`` (cancel) instead of crashing the menu with a traceback.
+    """
+    try:
+        return question.ask()
+    except (EOFError, KeyboardInterrupt):
+        return None
 
 
 class UpdateSelector:
@@ -251,11 +265,14 @@ class UpdateSelector:
             )
 
             # Prompt user
-            selected = questionary.select(
-                "Which category would you like to review?",
-                choices=choices,
-                use_shortcuts=True,
-            ).ask()
+            selected = _safe_ask(
+                questionary.select(
+                    "Which category would you like to review?",
+                    choices=choices,
+                    use_shortcuts=True,
+                    use_arrow_keys=True,
+                )
+            )
 
             if selected is None or selected == "cancel":
                 return None
@@ -339,11 +356,24 @@ class UpdateSelector:
                 )
             )
 
-        # Prompt user for selection
-        selected = checkbox(
-            "Select packages to update (use arrow keys, space to toggle, enter to confirm):",
-            choices=choices,
-        ).ask()
+        # Prompt user for selection.  Long lists (e.g. "update all" with
+        # hundreds of packages) overflow small terminals, so enable
+        # type-to-filter search above the threshold: the user types part of
+        # a package name and only matches are shown.  Search filtering
+        # conflicts with j/k navigation (those letters can be part of the
+        # search text), so j/k is disabled in that mode.
+        prompt_kwargs: dict = {}
+        hint = "use arrow keys, space to toggle, enter to confirm"
+        if len(choices) > LARGE_LIST_THRESHOLD:
+            prompt_kwargs = {"use_search_filter": True, "use_jk_keys": False}
+            hint += ", type to filter by name"
+        selected = _safe_ask(
+            checkbox(
+                f"Select packages to update ({hint}):",
+                choices=choices,
+                **prompt_kwargs,
+            )
+        )
 
         if selected is None:
             # User pressed Escape - exit completely
@@ -517,10 +547,12 @@ class UpdateSelector:
         cls.display_package_preview(plan.packages)
 
         # Final confirmation
-        result = confirm(
-            f"\nReady to update {plan.total_packages} packages?",
-            default=False,
-        ).ask()
+        result = _safe_ask(
+            confirm(
+                f"\nReady to update {plan.total_packages} packages?",
+                default=False,
+            )
+        )
         return bool(result)
 
     @classmethod
@@ -573,8 +605,103 @@ class UpdateSelector:
         # evaluated at runtime - PEP 604 unions raise TypeError on Python 3.9,
         # and this package supports 3.9 at runtime (from __future__ import
         # annotations only defers annotations, not cast() arguments).
-        result: str | None = select(
-            "How would you like to select updates?",
-            choices=choices,
-        ).ask()
+        result: str | None = _safe_ask(
+            select(
+                "How would you like to select updates?",
+                choices=choices,
+                use_arrow_keys=True,
+            )
+        )
+        return result
+
+    @classmethod
+    def select_main_action(cls) -> str | None:
+        """Top-level menu shown when ``better-dnf`` runs with no command.
+
+        Returns an action key (``analyze``, ``list``, ``security``,
+        ``snapshot``, ``history``, ``version``, ``upgrade``) or ``None``
+        when the user cancels (Esc/Ctrl+C/closed input).
+        """
+        choices = [
+            questionary.Choice(
+                title="🔍 Analyze Updates (interactive)",
+                value="analyze",
+                description="Categorize updates, pick what to install, apply safely",
+            ),
+            questionary.Choice(
+                title="📋 List Available Updates",
+                value="list",
+                description="Show updates grouped by category (read-only)",
+            ),
+            questionary.Choice(
+                title="🔒 Security Updates",
+                value="security",
+                description="Show security fixes; optionally apply them",
+            ),
+            questionary.Choice(
+                title="📸 Snapshots (create / list / rollback / delete)",
+                value="snapshot",
+                description="Manage btrfs snapshots via snapper",
+            ),
+            questionary.Choice(
+                title="📜 Update History",
+                value="history",
+                description="Recent DNF transactions",
+            ),
+            questionary.Choice(
+                title="ℹ️  Version",
+                value="version",
+                description="Show installed version and install method",
+            ),
+            questionary.Choice(
+                title="⬆️  Upgrade better-dnf (from COPR)",
+                value="upgrade",
+                description="Check COPR for a newer better-dnf release",
+            ),
+            questionary.Separator(),
+            questionary.Choice(title="❌ Quit", value="quit"),
+        ]
+        result: str | None = _safe_ask(
+            select(
+                "Better DNF — what would you like to do?",
+                choices=choices,
+                use_arrow_keys=True,
+            )
+        )
+        return result
+
+    @classmethod
+    def select_snapshot_action(cls) -> str | None:
+        """Menu shown for a bare ``better-dnf snapshot`` invocation."""
+        choices = [
+            questionary.Choice(
+                title="📸 Create Snapshot",
+                value="create",
+                description="Create a new pre-update snapshot",
+            ),
+            questionary.Choice(
+                title="📋 List Snapshots",
+                value="list",
+                description="Show all available snapshots",
+            ),
+            questionary.Choice(
+                title="🔙 Rollback to a Snapshot",
+                value="rollback",
+                description="Restore the system to a snapshot (asks which one)",
+            ),
+            questionary.Choice(
+                title="🗑️  Delete Snapshots (bulk)",
+                value="delete",
+                description="Select one or more snapshots to delete",
+            ),
+            questionary.Separator(),
+            questionary.Choice(title="❌ Quit", value="quit"),
+        ]
+        result: str | None = _safe_ask(
+            select(
+                "Snapshot management — what would you like to do?",
+                choices=choices,
+                use_arrow_keys=True,
+            )
+        )
         return result

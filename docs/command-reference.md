@@ -3,9 +3,14 @@
 Reference for every `better-dnf` command, option, and value — verified against the CLI source.
 
 ```bash
+better-dnf                     # interactive main menu (terminal required)
+better-dnf --version           # print version and exit (-V)
 better-dnf --help              # overview + quick start
 better-dnf <command> --help    # per-command help with tips and examples
+better-dnf --install-completion  # install shell completion (bash/zsh/fish)
 ```
+
+> Bare `better-dnf` opens the main menu (Analyze / List / Security / Snapshots / History / Version / Upgrade) when a terminal is attached, and prints the help text when it is not — scripts and pipes never hang on a menu prompt.
 
 ---
 
@@ -16,9 +21,10 @@ better-dnf <command> --help    # per-command help with tips and examples
 | [`analyze`](#analyze) | Analyze updates, choose what to install, apply safely | write ops |
 | [`list-updates`](#list-updates) | List available updates with filters | no |
 | [`security`](#security) | Show and optionally apply security updates | write ops (`--apply`) |
-| [`snapshot`](#snapshot) | Create / list / rollback btrfs snapshots | yes |
+| [`snapshot`](#snapshot) | Create / list / rollback / (bulk) delete btrfs snapshots | yes |
 | [`history`](#history) | Show recent DNF transactions | yes |
-| [`version`](#version) | Show installed version | no |
+| [`version`](#version) | Show installed version (`--version`/`-V` also works) | no |
+| *(no command)* | Interactive main menu in a terminal; help text otherwise | depends |
 
 > **Exit behavior:** `Ctrl+C` aborts cleanly at any point — menus show "Operation cancelled by user", while an in-flight update shows "Update cancelled by user". Errors are shown as friendly messages and exit non-zero.
 
@@ -159,10 +165,13 @@ When applying, the same safety flow runs: plan summary → preview → confirmat
 Manage btrfs snapshots (via snapper) for safe rollback.
 
 ```bash
+better-dnf snapshot                      # interactive snapshot menu (terminal)
 better-dnf snapshot create
 better-dnf snapshot list
 better-dnf snapshot rollback <snapshot-id>
 better-dnf snapshot delete <snapshot-id>
+better-dnf snapshot delete <id> <id> …   # bulk delete (one confirmation)
+better-dnf snapshot delete               # interactive checkbox picker (terminal)
 ```
 
 ### Actions
@@ -171,8 +180,8 @@ better-dnf snapshot delete <snapshot-id>
 |--------|-------------|
 | `create` | Create a snapshot (default type `pre`) |
 | `list` | List all available snapshots |
-| `rollback` | Roll back to a specific snapshot (requires id) |
-| `delete` | Delete a specific snapshot (requires id, asks for confirmation) |
+| `rollback` | Roll back to a specific snapshot (requires exactly one id; picks from a list when interactive and no id is given) |
+| `delete` | Delete one or more snapshots — asks for confirmation unless `--yes`; with no id in a terminal, opens a checkbox picker for bulk delete. `pre`/`post` pairs are always removed together |
 
 Only the latest **30** better-dnf snapshots are kept: after every new snapshot is created the oldest better-dnf snapshots are deleted automatically. Snapper timeline snapshots and snapshots you created by hand are never removed automatically — use `delete` for those.
 
@@ -205,6 +214,9 @@ better-dnf snapshot list                        # list all snapshots
 better-dnf snapshot rollback 307                # roll back to snapshot #307
 better-dnf snapshot delete 307                  # delete snapshot #307
 better-dnf snapshot delete 307 --yes            # delete without confirmation
+better-dnf snapshot delete 307 308 309          # bulk delete three snapshots
+better-dnf snapshot delete 307 308 -y           # bulk delete, no confirmation
+better-dnf snapshot delete                      # pick snapshots interactively (bulk)
 ```
 
 > 💡 Better DNF auto-creates `pre` + `post` pairs during updates. `create post` is for completing a pair manually (e.g. after a failed update). If pairing is refused, a standalone `single` snapshot is created as a fallback.
@@ -253,7 +265,7 @@ better-dnf version
 Example output:
 
 ```
-Better DNF v1.2.1
+Better DNF v1.2.3
 ```
 
 ---
@@ -266,8 +278,9 @@ Better DNF v1.2.1
 | `space` | Toggle selection (checkbox mode) |
 | `a` | Toggle all selections (checkbox mode) |
 | `i` | Invert selection (checkbox mode) |
+| `type` | Filter the list by name (long checkbox lists, >15 choices) |
 | `enter` | Confirm |
 | `esc` | Cancel / exit |
 | `⬅️ Back` option | Return to the previous menu |
 
-Every menu includes a way back or a cancel option — you never get trapped in a flow.
+Every menu includes a way back or a cancel option — you never get trapped in a flow. A closed input stream (no terminal) counts as cancel, never as a crash.

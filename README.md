@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 [![Fedora](https://img.shields.io/badge/Fedora-43+-294172.svg)](https://getfedora.org/)
-[![Version](https://img.shields.io/badge/version-1.2.2-blue.svg)](https://github.com/snap-star/better-dnf)
+[![Version](https://img.shields.io/badge/version-1.2.3-blue.svg)](https://github.com/snap-star/better-dnf)
 
 A smarter DNF update tool that categorizes updates and lets you choose what to install safely. Perfect for old hardware where blind `sudo dnf upgrade` might cause driver crashes, black screens, or system instability.
 
@@ -67,6 +67,8 @@ Analyzes changelogs and CVEs to determine update priority:
 
 ### Interactive Selection with Navigation
 
+Just run **`better-dnf`** with no arguments to open the main menu (Analyze / List / Security / Snapshots / History / Version / Upgrade) — no command to memorize. `better-dnf --version` prints the version, and `--install-completion` adds shell completion. The COPR package also ships a **"Better DNF" desktop launcher**, so the menu is one click away from your application grid.
+
 Full navigation support for easy menu traversal:
 
 ```
@@ -111,9 +113,12 @@ Complete pre/post snapshot protection:
 # Enable the repository
 sudo dnf copr enable snap-star/better-dnf
 
-# Install better-dnf
+# Install better-dnf (installs the command; the library package
+# python3-better-dnf is pulled in automatically as a dependency)
 sudo dnf install better-dnf
 ```
+
+> Builds before 1.2.3 had a packaging bug: the `better-dnf` RPM contained no files, so you had to install `python3-better-dnf` directly. That is fixed — `sudo dnf install better-dnf` now gives you the `better-dnf` command (and a desktop launcher) on its own. If an old empty `better-dnf` package is installed, `sudo dnf upgrade better-dnf` replaces it.
 
 ### Option 2: From Source
 
@@ -232,7 +237,18 @@ better-dnf snapshot rollback <snapshot-id>
 
 # Delete a specific snapshot
 better-dnf snapshot delete <snapshot-id>
+
+# Bulk delete several snapshots at once (one confirmation)
+better-dnf snapshot delete 290 291 292
+
+# Interactive bulk delete: pick snapshots from a checkbox list
+better-dnf snapshot delete
+
+# Interactive snapshot menu (create / list / rollback / delete)
+better-dnf snapshot
 ```
+
+Deleting several snapshots at once runs a single snapper call; pre/post pairs are removed together and de-duplicated, and every snapshot that could not be deleted is reported by ID. Long package lists in the interactive menus also support type-to-filter search, so hundreds of updates stay reachable on small terminals.
 
 Only the latest 30 better-dnf snapshots are kept: when a new snapshot is created, older better-dnf snapshots are deleted automatically, so they never pile up if you forget to clean up. Snapper timeline snapshots and snapshots you create by hand are never removed automatically.
 
@@ -266,6 +282,22 @@ better-dnf upgrade
 ```
 
 ## Navigation Guide
+
+Running `better-dnf` with **no arguments** opens the main menu:
+
+```
+? Better DNF — what would you like to do?
+  🔍 Analyze Updates (interactive)
+  📋 List Available Updates
+  🔒 Security Updates
+  📸 Snapshots (create / list / rollback / delete)
+  📜 Update History
+  ℹ️  Version
+  ⬆️  Upgrade better-dnf (from COPR)
+  ❌ Quit
+```
+
+`better-dnf snapshot` with no action likewise opens the snapshot menu. With no terminal attached (scripts, pipes), bare `better-dnf` prints the help text instead of a menu, and interactive prompts treat a closed input stream as "cancel" rather than crashing.
 
 When using interactive mode, you can navigate through menus:
 
@@ -469,15 +501,15 @@ Update Importance:
 
 ## 🧪 Testing
 
-Better DNF ships with a comprehensive test suite (**261 tests**, all passing) covering every module and CLI command.
+Better DNF ships with a comprehensive test suite (**290 tests**, all passing) covering every module and CLI command.
 
 ### Test Coverage by Module
 
 | Test File | Tests | Covers |
 |-----------|-------|--------|
-| `test_cli.py` | 63 | All CLI commands: analyze flow, list-updates, security, snapshot (incl. create/post/delete), history, version, upgrade |
-| `test_snapshot.py` | 63 | Snapshot create/list/rollback/delete, pre/post pairing + validation, standalone fallback, snapper & btrfs backends, parsing |
-| `test_selector.py` | 25 | Interactive menus: strategy selection, back/cancel navigation, confirmation |
+| `test_cli.py` | 75 | All CLI commands: analyze flow, list-updates, security, snapshot (incl. bulk/interactive delete), history, version, upgrade, main menu |
+| `test_snapshot.py` | 68 | Snapshot create/list/rollback/delete incl. bulk delete, pre/post pairing + validation, standalone fallback, snapper & btrfs backends, parsing |
+| `test_selector.py` | 31 | Interactive menus: strategy selection, back/cancel navigation, EOF-as-cancel, large-list search filter, confirmation |
 | `test_updater.py` | 16 | apply_updates flow: sudo password feed, Ctrl+C, timeout, snapshots, controlling-terminal regression |
 | `test_sudo.py` | 15 | Sudo credential handling: cached creds, retry, cancel, NOPASSWD, no side-effect probing |
 | `test_analyzer.py` | 15 | Importance analysis, categorization, risk assessment |
@@ -591,10 +623,11 @@ black .
 better-dnf/
 ├── .github/
 │   └── workflows/
-│       ├── ci.yml           # CI/CD pipeline
+│       ├── ci.yml           # Lint + test matrix (3.9–3.13) + wheel build
 │       ├── copr-build.yml   # COPR auto-build (SCM from GitHub tag)
 │       ├── docs.yml         # Build & deploy docs to GitHub Pages
-│       └── release.yml      # Release automation
+│       └── release.yml      # Release automation (version-consistency checked)
+├── better-dnf.desktop       # Desktop launcher (opened by the main menu)
 ├── src/
 │   └── better_dnf/
 │       ├── __init__.py      # Package initialization
@@ -609,10 +642,10 @@ better-dnf/
 │       └── models.py        # Data models
 ├── tests/
 │   ├── test_analyzer.py     # 15 tests
-│   ├── test_cli.py          # 63 tests
+│   ├── test_cli.py          # 75 tests
 │   ├── test_parser.py       # 64 tests
-│   ├── test_selector.py     # 25 tests
-│   ├── test_snapshot.py     # 63 tests
+│   ├── test_selector.py     # 31 tests
+│   ├── test_snapshot.py     # 68 tests
 │   ├── test_sudo.py         # 15 tests
 │   └── test_updater.py      # 16 tests
 ├── better-dnf.spec          # RPM spec file
